@@ -7,6 +7,18 @@
 - 대상 브랜치: `security-hardening-and-tests` (diff base: `main`)
 - 위협 모델: 내부망/다중 사용자 노출 (인증은 통과한 사용자를 가정)
 
+## 진행 상황
+
+- [x] 지적사항 7건 수정 (백엔드 9개 파일, +190/-42)
+- [x] 신규 테스트 7건 추가
+- [x] 백엔드/프론트엔드 스위트 + 빌드 통과
+- [x] 커밋 완료 — `e26d536` "Fix code-review findings: filename/regex validation, RFC5987, ZIP streaming"
+- [x] README 보안/설정/API 섹션에 변경사항 반영
+- [ ] 브랜치 push (미실행 — 요청 시 진행)
+
+> 참고: `README.md`·`config.json.example`의 클라이언트 PC 다운로드 관련 문서 변경은
+> 본 세션 이전부터 존재하던 작업트리 변경으로, 위 수정 커밋과 별도로 남아 있다.
+
 ## 검증 요약
 
 | 항목 | 결과 |
