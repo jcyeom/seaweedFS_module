@@ -17,6 +17,7 @@ export interface FileEntry {
   name: string;
   size: number;
   category: string;
+  tags?: string[];
 }
 
 export interface FileListResponse {

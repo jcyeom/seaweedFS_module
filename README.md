@@ -9,7 +9,10 @@ SeaweedFS Filer를 데이터레이크로 활용하기 위한 파일 업로드/�
   - **클라이언트 PC로 직접 다운로드** — 단일 파일 또는 카테고리/폴더 단위 **스트리밍 ZIP**
   - **서버에 저장** — 백엔드 서버 디스크로 백그라운드 대량 다운로드 (SSE 실시간 진행률)
   - 카테고리 필터, 파일명 검색, 이미지 미리보기
-- **토큰 인증** — 모든 API에 Bearer 토큰(또는 SSE/다운로드용 `?token=` 쿼리) 필요
+- **토큰 인증 + 스코프** — Bearer 토큰(또는 SSE/다운로드용 `?token=` 쿼리). API 키별
+  `read`/`write`/`admin` 스코프 부여·폐기(마스터 토큰은 전체 권한)
+- **파일 메타/태그** — SQLite 메타 스토어에 태그·업로더 영속, 태그 기반 검색
+- **단일 파일 스트리밍 + HTTP Range** — 대용량 파일 무버퍼 전송, 부분/이어받기 지원
 - **보안** — 경로 격리(서버 저장 경로), 폴더/파일명/`filer_url`/정규식 검증, 허용목록, CORS 제한
   - 비-ASCII(한글) 파일명 다운로드 안전 처리(RFC 5987), 스트리밍 ZIP 파일 수 상한
 - **CLI 스크립트** — 커맨드라인 기반 대량 병렬 업로드/다운로드, 실패 파일 재시도, 이어받기
@@ -105,12 +108,15 @@ cp config.json.example config.json
 | `cors_origins` | CORS 허용 origin | localhost:5173, :8889 |
 | `allowed_filer_hosts` | `filer_url` 허용 호스트(빈 값=제한 없음, SSRF 위험) | `[]` |
 | `category_regex` | 파일명→카테고리 추출 정규식 (저장 시 유효성 검증) | `^([A-Z]+_\d+)` |
+| `db_path` | 메타 스토어 SQLite 경로(빈 값=config 옆 `swm_meta.db`) | `""` |
+| `api_keys` | 스코프별 API 키(해시 저장, `/api/settings/keys`로 관리) | `[]` |
 
 ### 환경 변수
 
 | 변수 | 설명 | 기본값 |
 |---|---|---|
 | `SWM_CONFIG_PATH` | config.json 경로 재정의 (테스트/배포 격리) | 프로젝트 루트 |
+| `SWM_DB_PATH` | 메타 스토어 SQLite 경로 재정의 (`db_path`보다 우선) | config 옆 |
 | `SWM_HOST` | 바인딩 호스트 | `0.0.0.0` |
 | `SWM_PORT` | 포트 | `8889` |
 | `SWM_RELOAD` | 자동 리로드(개발용) | `false` |
@@ -132,6 +138,10 @@ uv run seaweed-server
 3. 이후 모든 요청에 `Authorization: Bearer <token>` 자동 주입.
    브라우저 네이티브 다운로드/이미지/SSE는 헤더를 못 실으므로 `?token=` 쿼리로 인증된다.
 
+> **스코프 키(자동화/외부 연동):** 마스터 토큰은 전체 권한(`admin`)이다. 외부 클라이언트에는
+> `POST /api/settings/keys`로 `read`/`write` 스코프만 부여한 키를 발급해 쓰라(원문은 생성 시 1회만
+> 반환되며 서버에는 해시만 저장). 폐기는 `DELETE /api/settings/keys/{id}`.
+
 ### 다운로드: 두 가지 방식
 
 | 방식 | 저장 위치 | 진입점 |
@@ -143,19 +153,21 @@ uv run seaweed-server
 
 ## API 개요
 
-모든 `/api/*` 는 토큰 인증 필요.
+모든 `/api/*` 는 토큰 인증 필요. 괄호는 필요한 스코프.
 
 | 메서드·경로 | 설명 |
 |---|---|
-| `GET /api/settings` · `PUT /api/settings` | 설정 조회/수정 (토큰은 응답에 미노출) |
-| `GET /api/settings/test` · `GET /api/settings/folders` | 연결 테스트 / 허용 폴더 |
-| `GET /api/browse/{folder}` | 파일 목록 (page·category·search) |
-| `GET /api/browse/{folder}/stats` | 카테고리 통계 |
-| `GET /api/browse/{folder}/preview/{filename}` | 이미지 미리보기 프록시 |
-| `POST /api/upload/start` · `.../{id}/progress` · `.../{id}/cancel` | 업로드 태스크·SSE·취소 |
-| `POST /api/download/start` · `.../{id}/progress` · `.../{id}/cancel` | 서버 저장 다운로드·SSE·취소 |
-| `GET /api/download/file/{folder}/{filename}` | **단일 파일 브라우저 다운로드** (한글 파일명 RFC 5987, `..`·경로구분자 거부) |
-| `GET /api/download/zip?remote_dir=&category=` | **카테고리/전체 스트리밍 ZIP 다운로드** (파일 수 상한 5000, 초과 시 400) |
+| `GET /api/settings` (read) · `PUT /api/settings` (admin) | 설정 조회/수정 (토큰/키는 응답에 미노출) |
+| `GET /api/settings/test` · `/folders` (read) | 연결 테스트 / 허용 폴더 |
+| `POST /api/settings/keys` · `GET` · `DELETE /keys/{id}` (admin) | API 키 생성(원문 1회)/목록/폐기 |
+| `GET /api/browse/{folder}` (read) | 파일 목록 (page·category·search·**tag**, 응답에 tags 포함) |
+| `GET /api/browse/{folder}/stats` (read) | 카테고리 통계 |
+| `GET /api/browse/{folder}/preview/{filename}` (read) | 이미지 미리보기 스트리밍 프록시 |
+| `PUT /api/browse/{folder}/{filename}/tags` (write) | 파일 태그 치환 (≤50개, 각 ≤64자) |
+| `POST /api/upload/start` (write) · `.../{id}/progress` (read) · `.../{id}/cancel` (write) | 업로드 태스크·SSE·취소 |
+| `POST /api/download/start` (write) · `.../{id}/progress` (read) · `.../{id}/cancel` (write) | 서버 저장 다운로드·SSE·취소 |
+| `GET /api/download/file/{folder}/{filename}` (read) | **단일 파일 스트리밍 다운로드** (HTTP Range/이어받기, 한글 RFC 5987, `..` 거부) |
+| `GET /api/download/zip?remote_dir=&category=` (read) | **카테고리/전체 스트리밍 ZIP 다운로드** (파일 수 상한 5000, 초과 시 400) |
 
 ## 테스트 & CI
 

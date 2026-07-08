@@ -3,21 +3,27 @@
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 
-from ..auth import require_token
+from ..auth import require_scope
 from ..config import load_config
 from ..models import DownloadRequest
 from ..security import ValidationError, validate_download_dir, validate_folder
 from ..services import seaweed_client
 from ..services.task_manager import task_manager
-from ._common import checked_filename, checked_folder, content_disposition, to_http_error
+from ._common import (
+    checked_filename,
+    checked_folder,
+    content_disposition,
+    passthrough_headers,
+    to_http_error,
+)
 
-router = APIRouter(prefix="/api/download", tags=["download"], dependencies=[Depends(require_token)])
+router = APIRouter(prefix="/api/download", tags=["download"])
 
 
-@router.post("/start")
+@router.post("/start", dependencies=[Depends(require_scope("write"))])
 async def start_download(body: DownloadRequest):
     cfg = load_config()
     try:
@@ -40,7 +46,7 @@ async def start_download(body: DownloadRequest):
 
 # ── 브라우저(클라이언트 PC)로 직접 다운로드 ──────────────────────────────────
 
-@router.get("/zip")
+@router.get("/zip", dependencies=[Depends(require_scope("read"))])
 async def download_zip(
     remote_dir: str = Query("accept"),
     category: Optional[str] = Query(None),
@@ -71,24 +77,34 @@ async def download_zip(
     )
 
 
-@router.get("/file/{folder}/{filename}")
-async def download_file(folder: str, filename: str):
-    """단일 파일을 브라우저로 다운로드(attachment)."""
+@router.get("/file/{folder}/{filename}", dependencies=[Depends(require_scope("read"))])
+async def download_file(folder: str, filename: str, request: Request):
+    """단일 파일을 브라우저로 스트리밍 다운로드(attachment). HTTP Range 지원."""
     cfg = load_config()
     checked_folder(cfg, folder)
     checked_filename(filename)
     try:
-        content, content_type = await seaweed_client.proxy_image(cfg, folder, filename)
+        resp = await seaweed_client.open_upstream(
+            cfg, folder, filename, request.headers.get("range")
+        )
     except httpx.HTTPError as e:
         raise to_http_error(e)
-    return Response(
-        content=content,
-        media_type=content_type,
-        headers={"Content-Disposition": content_disposition(filename)},
+    if resp.status_code >= 400:
+        await resp.aclose()
+        raise to_http_error(
+            httpx.HTTPStatusError("filer error", request=resp.request, response=resp)
+        )
+    headers = passthrough_headers(resp)
+    headers["Content-Disposition"] = content_disposition(filename)
+    return StreamingResponse(
+        seaweed_client.stream_upstream_body(resp),
+        status_code=resp.status_code,
+        media_type=resp.headers.get("Content-Type") or "application/octet-stream",
+        headers=headers,
     )
 
 
-@router.get("/{task_id}/progress")
+@router.get("/{task_id}/progress", dependencies=[Depends(require_scope("read"))])
 async def download_progress(task_id: str):
     return StreamingResponse(
         task_manager.stream_progress(task_id),
@@ -97,7 +113,7 @@ async def download_progress(task_id: str):
     )
 
 
-@router.post("/{task_id}/cancel")
+@router.post("/{task_id}/cancel", dependencies=[Depends(require_scope("write"))])
 async def cancel_download(task_id: str):
     ok = task_manager.cancel(task_id)
     return {"cancelled": ok}

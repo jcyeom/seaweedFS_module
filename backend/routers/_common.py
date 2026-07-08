@@ -1,5 +1,7 @@
 """라우터 공용 헬퍼."""
 
+from typing import Dict
+
 from urllib.parse import quote
 
 import httpx
@@ -11,6 +13,9 @@ from ..security import (
     validate_filename,
     validate_folder,
 )
+
+# 스트리밍 프록시에서 클라이언트로 전달할 상류 헤더(이어받기/캐시 관련).
+_PASSTHROUGH = ("content-length", "accept-ranges", "content-range", "last-modified", "etag")
 
 
 def to_http_error(e: httpx.HTTPError) -> HTTPException:
@@ -34,6 +39,16 @@ def checked_filename(filename: str) -> str:
         return validate_filename(filename)
     except ValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+def passthrough_headers(resp: httpx.Response) -> Dict[str, str]:
+    """상류 응답에서 이어받기/캐시 관련 헤더만 추려 반환(Content-Type은 media_type로 별도 처리)."""
+    out: Dict[str, str] = {}
+    for name in _PASSTHROUGH:
+        value = resp.headers.get(name)
+        if value is not None:
+            out[name] = value
+    return out
 
 
 def content_disposition(filename: str) -> str:

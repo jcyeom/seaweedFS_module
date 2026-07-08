@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import load_config
 from .models import AppConfig
 from .routers import browse, download, settings, upload
-from .services import seaweed_client
+from .services import meta_store, seaweed_client
 
 logger = logging.getLogger("seaweedfs_manager")
 
@@ -39,6 +39,7 @@ def _warn_insecure_defaults(cfg: AppConfig) -> None:
 async def lifespan(app: FastAPI):
     cfg = load_config()  # 토큰 생성/캐시 워밍업
     _warn_insecure_defaults(cfg)
+    meta_store.init_db(meta_store.resolve_db_path(cfg))  # 메타 스토어 스키마 준비
     yield
     await seaweed_client.close_async_client()
 

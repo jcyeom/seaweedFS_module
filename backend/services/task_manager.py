@@ -10,7 +10,7 @@ from typing import Callable, Dict, List, Optional
 from uuid import uuid4
 
 from ..models import AppConfig, TaskState
-from . import seaweed_client
+from . import meta_store, seaweed_client
 
 _TASK_TTL = 3600.0  # 종료된 작업 보관 시간(초)
 _TERMINAL = ("completed", "cancelled", "failed")
@@ -117,23 +117,38 @@ class TaskManager:
 
     # ── Upload ──────────────────────────────────────────────────────────────
 
-    def start_upload(self, cfg: AppConfig, local_dir: str, remote_dir: str, pattern: str) -> str:
+    def start_upload(
+        self, cfg: AppConfig, local_dir: str, remote_dir: str, pattern: str,
+        uploaded_by: str = "",
+    ) -> str:
         task_id = self._new_task("upload")
         t = threading.Thread(
             target=self._run_upload,
-            args=(task_id, cfg, local_dir, remote_dir, pattern),
+            args=(task_id, cfg, local_dir, remote_dir, pattern, uploaded_by),
             daemon=True,
         )
         t.start()
         return task_id
 
-    def _run_upload(self, task_id: str, cfg: AppConfig, local_dir: str, remote_dir: str, pattern: str) -> None:
+    def _run_upload(
+        self, task_id: str, cfg: AppConfig, local_dir: str, remote_dir: str, pattern: str,
+        uploaded_by: str = "",
+    ) -> None:
         files = sorted(f for f in glob.glob(os.path.join(local_dir, pattern)) if os.path.isfile(f))
+        names = [os.path.basename(f) for f in files]
+
+        def on_complete() -> None:
+            seaweed_client.invalidate_cache(remote_dir)
+            try:  # 메타 스토어 미초기화/오류는 업로드 성공에 영향 주지 않음
+                meta_store.mark_uploaded(remote_dir, names, uploaded_by)
+            except Exception:
+                pass
+
         self._run_task(
             task_id, cfg, files,
             worker=lambda fp: seaweed_client.upload_single_file(cfg, fp, remote_dir) + (False,),
             label=lambda fp: os.path.basename(fp),
-            on_complete=lambda: seaweed_client.invalidate_cache(remote_dir),
+            on_complete=on_complete,
         )
 
     # ── Download ────────────────────────────────────────────────────────────

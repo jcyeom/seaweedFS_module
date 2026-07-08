@@ -7,18 +7,24 @@ FILER_URL = "http://filer.test:8888"
 
 @pytest.fixture()
 def iso(tmp_path, monkeypatch):
-    """테스트마다 격리된 config.json 경로 + 모든 모듈 캐시 리셋."""
+    """테스트마다 격리된 config.json 경로 + 메타 DB + 모든 모듈 캐시 리셋."""
     from backend import config as config_mod
-    from backend.services import seaweed_client
+    from backend.services import meta_store, seaweed_client
 
-    monkeypatch.setattr(config_mod, "CONFIG_PATH", tmp_path / "config.json")
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", cfg_dir / "config.json")
     config_mod._cached = None
     seaweed_client.invalidate_cache()
     seaweed_client._cache_locks.clear()
+    # lifespan이 실행되지 않는 TestClient에서도 메타 스토어가 동작하도록 직접 초기화.
+    # (config 디렉터리와 분리해 원자적 저장 검사에 영향 주지 않음)
+    meta_store.init_db(str(tmp_path / "meta.db"))
     yield config_mod
     config_mod._cached = None
     seaweed_client.invalidate_cache()
     seaweed_client._cache_locks.clear()
+    meta_store.reset()
 
 
 @pytest.fixture()

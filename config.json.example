@@ -4,5 +4,12 @@
   "retry_count": 3,
   "page_size": 100,
   "list_page_size": 1000,
-  "timeout": 30
+  "timeout": 30,
+  "folders": ["accept", "non_accept"],
+  "download_base_dir": "",
+  "upload_base_dir": "",
+  "cors_origins": ["http://localhost:5173", "http://localhost:8889"],
+  "allowed_filer_hosts": [],
+  "category_regex": "^([A-Z]+_\\d+)",
+  "db_path": ""
 }

@@ -253,3 +253,99 @@ def test_download_start_with_category(client, auth, configured):
     r = client.post("/api/download/start", headers=auth,
                     json={"remote_dir": "accept", "local_dir": base, "category": "ABC_1"})
     assert r.status_code == 200 and r.json()["file_count"] == 2
+
+
+@respx.mock
+def test_download_file_range_206(client, auth, configured):
+    # Range 요청은 filer로 전달되고 206 + Content-Range가 그대로 반환돼야 함
+    respx.get(f"{FILER}/accept/big.bin").mock(return_value=Response(
+        206, content=b"AA",
+        headers={"Content-Range": "bytes 0-1/10", "Accept-Ranges": "bytes",
+                 "Content-Type": "application/octet-stream"},
+    ))
+    r = client.get("/api/download/file/accept/big.bin",
+                   headers={**auth, "Range": "bytes=0-1"})
+    assert r.status_code == 206
+    assert r.headers["content-range"] == "bytes 0-1/10"
+    assert r.content == b"AA"
+
+
+# ── 스코프 / API 키 (F2) ──────────────────────────────────────────────────────
+
+def test_scope_reader_denied_write_and_admin(client, auth, cfg):
+    from backend.config import add_api_key
+    _, raw = add_api_key("reader", ["read"])
+    rh = {"Authorization": f"Bearer {raw}"}
+    assert client.get("/api/settings", headers=rh).status_code == 200          # read OK
+    assert client.put("/api/settings", headers=rh, json={"timeout": 10}).status_code == 403  # admin
+    r = client.post("/api/upload/start", headers=rh,
+                    json={"local_dir": "/x", "remote_dir": "accept", "pattern": "*.jpg"})
+    assert r.status_code == 403                                                # write
+
+
+def test_scope_writer_can_upload(client, configured):
+    from backend.config import add_api_key
+    _, base = configured
+    _, raw = add_api_key("writer", ["read", "write"])
+    rh = {"Authorization": f"Bearer {raw}"}
+    r = client.post("/api/upload/start", headers=rh,
+                    json={"local_dir": base, "remote_dir": "accept", "pattern": "*.jpg"})
+    assert r.status_code == 200 and "task_id" in r.json()
+
+
+def test_api_key_management_flow(client, auth):
+    r = client.post("/api/settings/keys", headers=auth, json={"label": "svc", "scopes": ["read"]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["token"] and body["scopes"] == ["read"]
+    kid = body["id"]
+
+    listed = client.get("/api/settings/keys", headers=auth).json()
+    assert any(k["id"] == kid for k in listed)
+    assert all("token" not in k and "token_sha256" not in k for k in listed)
+
+    # 발급된 키로 read 접근 가능
+    rh = {"Authorization": f"Bearer {body['token']}"}
+    assert client.get("/api/settings/folders", headers=rh).status_code == 200
+
+    assert client.delete(f"/api/settings/keys/{kid}", headers=auth).status_code == 200
+    assert client.delete(f"/api/settings/keys/{kid}", headers=auth).status_code == 404
+    # 폐기 후에는 인증 실패
+    assert client.get("/api/settings/folders", headers=rh).status_code == 401
+
+
+def test_settings_response_excludes_api_keys(client, auth):
+    client.post("/api/settings/keys", headers=auth, json={"label": "svc", "scopes": ["read"]})
+    body = client.get("/api/settings", headers=auth).json()
+    assert "api_keys" not in body and "api_token" not in body
+
+
+# ── 태그 메타 (F3) ────────────────────────────────────────────────────────────
+
+@respx.mock
+def test_tag_set_and_filter(client, auth, configured):
+    respx.get(f"{FILER}/accept/").mock(return_value=_listing(["ABC_1_a.jpg", "ABC_1_b.jpg"]))
+    assert client.get("/api/browse/accept", headers=auth).status_code == 200  # 인덱스/메타 채움
+
+    r = client.put("/api/browse/accept/ABC_1_a.jpg/tags", headers=auth, json={"tags": ["fav", "x"]})
+    assert r.status_code == 200 and r.json()["tags"] == ["fav", "x"]
+
+    r = client.get("/api/browse/accept?tag=fav", headers=auth)
+    body = r.json()
+    assert body["total"] == 1
+    assert body["files"][0]["name"] == "ABC_1_a.jpg"
+    assert body["files"][0]["tags"] == ["fav", "x"]
+
+
+def test_tag_update_requires_write(client, configured):
+    from backend.config import add_api_key
+    _, raw = add_api_key("reader", ["read"])
+    rh = {"Authorization": f"Bearer {raw}"}
+    r = client.put("/api/browse/accept/x.jpg/tags", headers=rh, json={"tags": ["a"]})
+    assert r.status_code == 403
+
+
+def test_tag_update_rejects_too_many_tags(client, auth, configured):
+    r = client.put("/api/browse/accept/x.jpg/tags", headers=auth,
+                   json={"tags": [f"t{i}" for i in range(51)]})
+    assert r.status_code == 422
