@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  Box, Button, TextField, Typography, Paper, Stack,
+  Box, Button, TextField, Typography, Paper, Stack, Alert,
   FormControl, InputLabel, Select, MenuItem,
 } from '@mui/material';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
 import ProgressPanel from '../components/ProgressPanel';
-import { startUpload } from '../api/client';
+import { startUpload, getFolders } from '../api/client';
 
 export default function UploadPage() {
   const [localDir, setLocalDir] = useState('');
@@ -13,14 +13,24 @@ export default function UploadPage() {
   const [pattern, setPattern] = useState('*.jpg');
   const [taskId, setTaskId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [folders, setFolders] = useState<string[]>(['accept', 'non_accept']);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getFolders().then((f) => { if (f.length) setFolders(f); }).catch(() => {});
+  }, []);
 
   const handleStart = async () => {
     if (!localDir.trim()) return;
     setStarting(true);
+    setError(null);
     try {
       const { task_id } = await startUpload(localDir, remoteDir, pattern);
       setTaskId(task_id);
-    } catch { /* ignore */ }
+    } catch (e: unknown) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setError(detail || '업로드를 시작하지 못했습니다.');
+    }
     setStarting(false);
   };
 
@@ -39,8 +49,9 @@ export default function UploadPage() {
           <FormControl fullWidth>
             <InputLabel>Remote Directory</InputLabel>
             <Select value={remoteDir} label="Remote Directory" onChange={(e) => setRemoteDir(e.target.value)}>
-              <MenuItem value="accept">accept</MenuItem>
-              <MenuItem value="non_accept">non_accept</MenuItem>
+              {folders.map((f) => (
+                <MenuItem key={f} value={f}>{f}</MenuItem>
+              ))}
             </Select>
           </FormControl>
           <TextField label="File Pattern" value={pattern} onChange={(e) => setPattern(e.target.value)} />
@@ -55,6 +66,8 @@ export default function UploadPage() {
           </Button>
         </Stack>
       </Paper>
+
+      {error && <Alert severity="error" sx={{ mt: 2, maxWidth: 600 }}>{error}</Alert>}
 
       <ProgressPanel taskType="upload" taskId={taskId} />
     </Box>

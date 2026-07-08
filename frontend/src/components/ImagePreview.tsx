@@ -1,6 +1,7 @@
-import { Dialog, DialogTitle, DialogContent, IconButton } from '@mui/material';
+import { Dialog, DialogTitle, DialogContent, IconButton, Tooltip } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
-import { previewUrl } from '../api/client';
+import DownloadIcon from '@mui/icons-material/Download';
+import { previewUrl, downloadFileUrl } from '../api/client';
 
 interface Props {
   folder: string;
@@ -15,7 +16,18 @@ export default function ImagePreview({ folder, filename, onClose }: Props) {
     <Dialog open maxWidth="md" fullWidth onClose={onClose}>
       <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         {filename}
-        <IconButton onClick={onClose}><CloseIcon /></IconButton>
+        <span>
+          <Tooltip title="내 PC로 다운로드">
+            <IconButton
+              component="a"
+              href={downloadFileUrl(folder, filename)}
+              download={filename}
+            >
+              <DownloadIcon />
+            </IconButton>
+          </Tooltip>
+          <IconButton onClick={onClose}><CloseIcon /></IconButton>
+        </span>
       </DialogTitle>
       <DialogContent sx={{ textAlign: 'center' }}>
         <img
