@@ -5,8 +5,9 @@ import functools
 import os
 import re
 import time
+import zipfile
 from collections import defaultdict
-from typing import Dict, List, Optional, Tuple
+from typing import AsyncIterator, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -183,6 +184,57 @@ async def proxy_image(cfg: AppConfig, folder: str, filename: str) -> Tuple[bytes
     resp.raise_for_status()
     content_type = resp.headers.get("Content-Type") or "application/octet-stream"
     return resp.content, content_type
+
+
+# ── 브라우저 직접 다운로드 (스트리밍 ZIP) ────────────────────────────────────
+
+class _ZipBuffer:
+    """비-seekable 파일류 객체. zipfile이 데이터 디스크립터 모드로 동작해
+    전체 zip을 메모리에 담지 않고 청크 단위로 흘려보낼 수 있게 한다."""
+
+    def __init__(self) -> None:
+        self._chunks: List[bytes] = []
+
+    def write(self, data: bytes) -> int:
+        self._chunks.append(bytes(data))
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def take(self) -> bytes:
+        data = b"".join(self._chunks)
+        self._chunks.clear()
+        return data
+
+
+async def stream_zip(
+    cfg: AppConfig, remote_dir: str, filenames: List[str]
+) -> AsyncIterator[bytes]:
+    """filenames를 filer에서 받아 ZIP으로 묶어 청크 단위로 스트리밍한다.
+    이미지(이미 압축)라 ZIP_STORED로 무압축 저장. 실패한 파일은 건너뛴다."""
+    client = get_async_client()
+    buf = _ZipBuffer()
+    zf = zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED)
+    try:
+        for fn in filenames:
+            try:
+                resp = await client.get(
+                    f"{cfg.filer_url}/{remote_dir}/{fn}", timeout=cfg.timeout
+                )
+            except httpx.HTTPError:
+                continue
+            if resp.status_code != 200:
+                continue
+            zf.writestr(fn, resp.content)
+            chunk = buf.take()
+            if chunk:
+                yield chunk
+    finally:
+        zf.close()  # 중앙 디렉터리를 buf에 기록
+    tail = buf.take()
+    if tail:
+        yield tail
 
 
 async def test_connection(cfg: AppConfig) -> Tuple[bool, str]:

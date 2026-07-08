@@ -49,6 +49,28 @@ describe('client: URL 생성', () => {
     expect(url).toContain('/api/browse/accept/preview/a%20b.jpg');
     expect(url).toContain('token=t1');
   });
+
+  it('downloadFileUrl이 다운로드 엔드포인트 + 토큰을 만든다', () => {
+    client.setToken('t1');
+    const url = client.downloadFileUrl('accept', 'a b.jpg');
+    expect(url).toContain('/api/download/file/accept/a%20b.jpg');
+    expect(url).toContain('token=t1');
+  });
+
+  it('zipUrl이 remote_dir/category/token 쿼리를 만든다', () => {
+    client.setToken('t1');
+    const url = client.zipUrl('accept', 'ABC_1');
+    expect(url).toContain('/api/download/zip?');
+    expect(url).toContain('remote_dir=accept');
+    expect(url).toContain('category=ABC_1');
+    expect(url).toContain('token=t1');
+  });
+
+  it('zipUrl은 category가 없으면 category 쿼리를 넣지 않는다', () => {
+    const url = client.zipUrl('accept');
+    expect(url).toContain('remote_dir=accept');
+    expect(url).not.toContain('category=');
+  });
 });
 
 describe('client: axios 인증 인터셉터', () => {

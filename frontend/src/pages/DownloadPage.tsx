@@ -4,8 +4,9 @@ import {
   FormControl, InputLabel, Select, MenuItem, FormControlLabel,
 } from '@mui/material';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
+import FolderZipIcon from '@mui/icons-material/FolderZip';
 import ProgressPanel from '../components/ProgressPanel';
-import { startDownload, getStats, getFolders } from '../api/client';
+import { startDownload, getStats, getFolders, zipUrl } from '../api/client';
 import type { CategoryStat } from '../types';
 
 export default function DownloadPage() {
@@ -41,6 +42,14 @@ export default function DownloadPage() {
     setStarting(false);
   };
 
+  const handleZipDownload = () => {
+    const a = document.createElement('a');
+    a.href = zipUrl(remoteDir, category || undefined);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
   return (
     <Box>
       <Typography variant="h5" gutterBottom>Download from SeaweedFS</Typography>
@@ -65,11 +74,25 @@ export default function DownloadPage() {
               ))}
             </Select>
           </FormControl>
+          <Button
+            variant="contained"
+            startIcon={<FolderZipIcon />}
+            onClick={handleZipDownload}
+            size="large"
+          >
+            내 PC로 ZIP 다운로드
+          </Button>
+          <Typography variant="caption" color="text.secondary">
+            선택한 폴더/카테고리 파일을 ZIP으로 묶어 이 브라우저(클라이언트 PC)로 내려받습니다.
+          </Typography>
+
+          <Typography variant="subtitle2" sx={{ mt: 1 }}>서버에 저장</Typography>
           <TextField
-            label="Local Download Path"
+            label="Server Save Path (서버 경로)"
             value={localDir}
             onChange={(e) => setLocalDir(e.target.value)}
             placeholder="/home/jcyeom/work/safety/download"
+            helperText="이 경로는 백엔드 서버의 디스크 경로입니다 (내 PC 아님)."
             fullWidth
           />
           <FormControlLabel
@@ -77,13 +100,13 @@ export default function DownloadPage() {
             label="Skip existing files"
           />
           <Button
-            variant="contained"
+            variant="outlined"
             startIcon={<CloudDownloadIcon />}
             onClick={handleStart}
             disabled={starting || !localDir.trim()}
             size="large"
           >
-            {starting ? 'Starting...' : 'Start Download'}
+            {starting ? 'Starting...' : '서버에 다운로드'}
           </Button>
         </Stack>
       </Paper>

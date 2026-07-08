@@ -1,30 +1,17 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   Box, ToggleButton, ToggleButtonGroup, TextField, Typography,
-  CircularProgress, Pagination, Stack,
+  CircularProgress, Pagination, Stack, Alert, Button, IconButton, Tooltip,
 } from '@mui/material';
+import DownloadIcon from '@mui/icons-material/Download';
+import FolderZipIcon from '@mui/icons-material/FolderZip';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
-import { Alert } from '@mui/material';
 import CategoryFilter from '../components/CategoryFilter';
 import ImagePreview from '../components/ImagePreview';
-import { listFiles, getStats, getFolders } from '../api/client';
+import { listFiles, getStats, getFolders, downloadFileUrl, zipUrl } from '../api/client';
 import type { FileEntry, CategoryStat } from '../types';
 
 const PAGE_SIZE = 100;
-
-const columns: GridColDef[] = [
-  { field: 'name', headerName: 'Filename', flex: 1, minWidth: 400 },
-  {
-    field: 'size',
-    headerName: 'Size',
-    width: 120,
-    valueFormatter: (value: number) => {
-      if (value < 1024) return `${value} B`;
-      return `${(value / 1024).toFixed(1)} KB`;
-    },
-  },
-  { field: 'category', headerName: 'Category', width: 120 },
-];
 
 export default function BrowsePage() {
   const [folder, setFolder] = useState<string>('accept');
@@ -72,6 +59,48 @@ export default function BrowsePage() {
     if (val) { setFolder(val); setCategory(null); setSearch(''); setPage(1); }
   };
 
+  const handleZipDownload = () => {
+    const a = document.createElement('a');
+    a.href = zipUrl(folder, category || undefined);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const columns: GridColDef[] = useMemo(() => [
+    { field: 'name', headerName: 'Filename', flex: 1, minWidth: 400 },
+    {
+      field: 'size',
+      headerName: 'Size',
+      width: 120,
+      valueFormatter: (value: number) => {
+        if (value < 1024) return `${value} B`;
+        return `${(value / 1024).toFixed(1)} KB`;
+      },
+    },
+    { field: 'category', headerName: 'Category', width: 120 },
+    {
+      field: 'actions',
+      headerName: '',
+      width: 60,
+      sortable: false,
+      filterable: false,
+      renderCell: (params) => (
+        <Tooltip title="내 PC로 다운로드">
+          <IconButton
+            size="small"
+            component="a"
+            href={downloadFileUrl(folder, params.row.name)}
+            download={params.row.name}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <DownloadIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      ),
+    },
+  ], [folder]);
+
   const totalPages = Math.ceil(total / PAGE_SIZE);
 
   return (
@@ -92,6 +121,19 @@ export default function BrowsePage() {
         <Typography variant="body2" color="text.secondary">
           {total.toLocaleString()} files
         </Typography>
+        <Tooltip title="현재 폴더/카테고리를 ZIP으로 내 PC에 다운로드">
+          <span>
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<FolderZipIcon />}
+              onClick={handleZipDownload}
+              disabled={total === 0}
+            >
+              {category ? `${category} ZIP` : '전체 ZIP'}
+            </Button>
+          </span>
+        </Tooltip>
       </Stack>
 
       <CategoryFilter categories={categories} selected={category} onSelect={(c) => { setCategory(c); setPage(1); }} />

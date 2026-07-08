@@ -1,5 +1,8 @@
 """라우터 통합 테스트 (TestClient + respx)."""
 
+import io
+import zipfile
+
 import respx
 from httpx import Response
 
@@ -151,6 +154,57 @@ def test_download_path_traversal_400(client, auth, configured):
     r = client.post("/api/download/start", headers=auth,
                     json={"remote_dir": "accept", "local_dir": "/etc"})
     assert r.status_code == 400
+
+
+@respx.mock
+def test_download_file_to_browser(client, auth, configured):
+    respx.get(f"{FILER}/accept/x.png").mock(
+        return_value=Response(200, content=b"PNG", headers={"Content-Type": "image/png"})
+    )
+    r = client.get("/api/download/file/accept/x.png", headers=auth)
+    assert r.status_code == 200
+    assert r.content == b"PNG"
+    assert 'attachment; filename="x.png"' in r.headers["content-disposition"]
+
+
+def test_download_file_bad_folder_400(client, auth, configured):
+    assert client.get("/api/download/file/evil/x.png", headers=auth).status_code == 400
+
+
+@respx.mock
+def test_download_file_upstream_404_not_500(client, auth, configured):
+    respx.get(f"{FILER}/accept/missing.png").mock(return_value=Response(404))
+    r = client.get("/api/download/file/accept/missing.png", headers=auth)
+    assert r.status_code == 404  # 500이 아님
+
+
+def test_download_file_requires_token(client, configured):
+    assert client.get("/api/download/file/accept/x.png").status_code == 401
+
+
+@respx.mock
+def test_download_zip_streams_valid_archive(client, auth, configured):
+    respx.get(f"{FILER}/accept/").mock(return_value=_listing(["ABC_1_a.jpg", "ABC_1_b.jpg"]))
+    respx.get(f"{FILER}/accept/ABC_1_a.jpg").mock(return_value=Response(200, content=b"AAA"))
+    respx.get(f"{FILER}/accept/ABC_1_b.jpg").mock(return_value=Response(200, content=b"BBB"))
+    r = client.get("/api/download/zip?remote_dir=accept&category=ABC_1", headers=auth)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/zip")
+    assert 'filename="accept_ABC_1.zip"' in r.headers["content-disposition"]
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert set(z.namelist()) == {"ABC_1_a.jpg", "ABC_1_b.jpg"}
+    assert z.read("ABC_1_a.jpg") == b"AAA"
+
+
+@respx.mock
+def test_download_zip_empty_404(client, auth, configured):
+    respx.get(f"{FILER}/accept/").mock(return_value=_listing(["ABC_1_a.jpg"]))
+    r = client.get("/api/download/zip?remote_dir=accept&category=NOPE", headers=auth)
+    assert r.status_code == 404
+
+
+def test_download_zip_requires_token(client, configured):
+    assert client.get("/api/download/zip?remote_dir=accept").status_code == 401
 
 
 @respx.mock

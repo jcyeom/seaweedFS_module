@@ -15,4 +15,10 @@ describe('ImagePreview', () => {
     const img = screen.getByRole('img');
     expect(img.getAttribute('src')).toContain('/api/browse/accept/preview/pic.jpg');
   });
+
+  it('내 PC로 다운로드 링크를 렌더한다', () => {
+    render(<ImagePreview folder="accept" filename="pic.jpg" onClose={() => {}} />);
+    const link = screen.getByRole('link');
+    expect(link.getAttribute('href')).toContain('/api/download/file/accept/pic.jpg');
+  });
 });

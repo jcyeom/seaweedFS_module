@@ -48,7 +48,22 @@ export const startUpload = (localDir: string, remoteDir: string, pattern: string
 export const cancelTask = (type: 'upload' | 'download', taskId: string) =>
   api.post(`/${type}/${taskId}/cancel`);
 
-// Download
+// Download (브라우저/클라이언트 PC로 직접 다운로드 — 토큰 쿼리 포함)
+export const downloadFileUrl = (folder: string, filename: string) => {
+  const t = getToken();
+  const q = t ? `?token=${encodeURIComponent(t)}` : '';
+  return `/api/download/file/${folder}/${encodeURIComponent(filename)}${q}`;
+};
+
+export const zipUrl = (remoteDir: string, category?: string) => {
+  const params = new URLSearchParams({ remote_dir: remoteDir });
+  if (category) params.set('category', category);
+  const t = getToken();
+  if (t) params.set('token', t);
+  return `/api/download/zip?${params.toString()}`;
+};
+
+// Download (서버 파일시스템에 저장하는 백그라운드 작업)
 export const startDownload = (remoteDir: string, localDir: string, category?: string, skipExisting = true) =>
   api.post<{ task_id: string; file_count: number }>('/download/start', {
     remote_dir: remoteDir, local_dir: localDir, category: category || null, skip_existing: skipExisting,

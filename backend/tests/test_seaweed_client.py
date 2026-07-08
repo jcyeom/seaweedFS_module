@@ -1,4 +1,7 @@
-"""seaweed_client: 카테고리 / 캐시 / 페이지네이션 / 프록시 / 전송."""
+"""seaweed_client: 카테고리 / 캐시 / 페이지네이션 / 프록시 / 전송 / ZIP 스트림."""
+
+import io
+import zipfile
 
 import httpx
 import pytest
@@ -9,6 +12,11 @@ from backend.models import AppConfig
 from backend.services import seaweed_client as sc
 
 FILER = "http://filer.test:8888"
+
+
+async def _collect_zip(agen) -> zipfile.ZipFile:
+    data = b"".join([chunk async for chunk in agen])
+    return zipfile.ZipFile(io.BytesIO(data))
 
 
 def _cfg(**kw):
@@ -190,3 +198,30 @@ def test_download_single_file_skip_existing(iso, tmp_path):
     (tmp_path / "a.jpg").write_bytes(b"old")
     ok, err, skipped = sc.download_single_file(_cfg(), "accept", "a.jpg", str(tmp_path), True)
     assert ok is True and skipped is True  # 네트워크 호출 없이 스킵
+
+
+# ── 브라우저 직접 다운로드 (스트리밍 ZIP) ──────────────────────────────────────
+
+@respx.mock
+async def test_stream_zip_produces_valid_archive(iso):
+    respx.get(f"{FILER}/accept/a.jpg").mock(return_value=Response(200, content=b"AAA"))
+    respx.get(f"{FILER}/accept/b.jpg").mock(return_value=Response(200, content=b"BBBB"))
+    zf = await _collect_zip(sc.stream_zip(_cfg(), "accept", ["a.jpg", "b.jpg"]))
+    assert set(zf.namelist()) == {"a.jpg", "b.jpg"}
+    assert zf.read("a.jpg") == b"AAA"
+    assert zf.read("b.jpg") == b"BBBB"
+    assert zf.testzip() is None  # 아카이브 무결성 OK
+
+
+@respx.mock
+async def test_stream_zip_skips_failed_files(iso):
+    respx.get(f"{FILER}/accept/ok.jpg").mock(return_value=Response(200, content=b"OK"))
+    respx.get(f"{FILER}/accept/missing.jpg").mock(return_value=Response(404))
+    respx.get(f"{FILER}/accept/boom.jpg").mock(side_effect=httpx.ConnectError("down"))
+    zf = await _collect_zip(sc.stream_zip(_cfg(), "accept", ["ok.jpg", "missing.jpg", "boom.jpg"]))
+    assert zf.namelist() == ["ok.jpg"]  # 실패/404 파일은 제외
+
+
+async def test_stream_zip_empty_filenames_valid_empty_archive(iso):
+    zf = await _collect_zip(sc.stream_zip(_cfg(), "accept", []))
+    assert zf.namelist() == []  # 유효한 빈 zip

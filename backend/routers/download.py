@@ -1,8 +1,10 @@
 """다운로드 라우터."""
 
+from typing import Optional
+
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response, StreamingResponse
 
 from ..auth import require_token
 from ..config import load_config
@@ -13,6 +15,13 @@ from ..services.task_manager import task_manager
 from ._common import to_http_error
 
 router = APIRouter(prefix="/api/download", tags=["download"], dependencies=[Depends(require_token)])
+
+
+def _checked_folder(cfg, folder: str) -> None:
+    try:
+        validate_folder(cfg, folder)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/start")
@@ -34,6 +43,47 @@ async def start_download(body: DownloadRequest):
         body.category, body.skip_existing, filenames,
     )
     return {"task_id": task_id, "file_count": len(filenames)}
+
+
+# ── 브라우저(클라이언트 PC)로 직접 다운로드 ──────────────────────────────────
+
+@router.get("/zip")
+async def download_zip(
+    remote_dir: str = Query("accept"),
+    category: Optional[str] = Query(None),
+):
+    """카테고리(또는 전체) 파일을 ZIP으로 묶어 브라우저로 스트리밍."""
+    cfg = load_config()
+    _checked_folder(cfg, remote_dir)
+    try:
+        filenames = await seaweed_client.filenames_for_category(cfg, remote_dir, category)
+    except httpx.HTTPError as e:
+        raise to_http_error(e)
+    if not filenames:
+        raise HTTPException(status_code=404, detail="다운로드할 파일이 없습니다.")
+
+    zip_name = f"{remote_dir}_{category or 'all'}.zip"
+    return StreamingResponse(
+        seaweed_client.stream_zip(cfg, remote_dir, filenames),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+    )
+
+
+@router.get("/file/{folder}/{filename}")
+async def download_file(folder: str, filename: str):
+    """단일 파일을 브라우저로 다운로드(attachment)."""
+    cfg = load_config()
+    _checked_folder(cfg, folder)
+    try:
+        content, content_type = await seaweed_client.proxy_image(cfg, folder, filename)
+    except httpx.HTTPError as e:
+        raise to_http_error(e)
+    return Response(
+        content=content,
+        media_type=content_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/{task_id}/progress")
