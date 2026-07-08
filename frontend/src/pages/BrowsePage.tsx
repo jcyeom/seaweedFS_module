@@ -4,9 +4,10 @@ import {
   CircularProgress, Pagination, Stack,
 } from '@mui/material';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
+import { Alert } from '@mui/material';
 import CategoryFilter from '../components/CategoryFilter';
 import ImagePreview from '../components/ImagePreview';
-import { listFiles, getStats } from '../api/client';
+import { listFiles, getStats, getFolders } from '../api/client';
 import type { FileEntry, CategoryStat } from '../types';
 
 const PAGE_SIZE = 100;
@@ -35,6 +36,12 @@ export default function BrowsePage() {
   const [categories, setCategories] = useState<CategoryStat[]>([]);
   const [loading, setLoading] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
+  const [folders, setFolders] = useState<string[]>(['accept', 'non_accept']);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getFolders().then((f) => { if (f.length) setFolders(f); }).catch(() => {});
+  }, []);
 
   const fetchStats = useCallback(async (f: string) => {
     try {
@@ -45,11 +52,16 @@ export default function BrowsePage() {
 
   const fetchFiles = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const data = await listFiles(folder, page, PAGE_SIZE, category || undefined, search || undefined);
       setFiles(data.files);
       setTotal(data.total);
-    } catch { /* ignore */ }
+    } catch {
+      setError('파일 목록을 불러오지 못했습니다. 설정/토큰 및 Filer 연결을 확인하세요.');
+      setFiles([]);
+      setTotal(0);
+    }
     setLoading(false);
   }, [folder, page, category, search]);
 
@@ -68,8 +80,9 @@ export default function BrowsePage() {
 
       <Stack direction="row" spacing={2} sx={{ mb: 2, alignItems: 'center' }}>
         <ToggleButtonGroup value={folder} exclusive onChange={handleFolderChange} size="small">
-          <ToggleButton value="accept">Accept</ToggleButton>
-          <ToggleButton value="non_accept">Non-Accept</ToggleButton>
+          {folders.map((f) => (
+            <ToggleButton key={f} value={f}>{f}</ToggleButton>
+          ))}
         </ToggleButtonGroup>
         <TextField
           size="small" placeholder="Search filename..." value={search}
@@ -82,6 +95,8 @@ export default function BrowsePage() {
       </Stack>
 
       <CategoryFilter categories={categories} selected={category} onSelect={(c) => { setCategory(c); setPage(1); }} />
+
+      {error && <Alert severity="error" sx={{ my: 2 }}>{error}</Alert>}
 
       {loading ? (
         <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress /></Box>

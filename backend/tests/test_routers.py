@@ -1,0 +1,172 @@
+"""라우터 통합 테스트 (TestClient + respx)."""
+
+import respx
+from httpx import Response
+
+FILER = "http://filer.test:8888"
+
+
+def _listing(names):
+    return Response(200, json={
+        "Entries": [{"FullPath": f"/accept/{n}", "FileSize": 1} for n in names],
+        "ShouldDisplayLoadMore": False,
+    })
+
+
+# ── 인증 (A1) ─────────────────────────────────────────────────────────────────
+
+def test_auth_missing_token_401(client):
+    assert client.get("/api/settings").status_code == 401
+
+
+def test_auth_header_token_ok_and_no_leak(client, auth):
+    r = client.get("/api/settings", headers=auth)
+    assert r.status_code == 200
+    assert "api_token" not in r.json()
+
+
+def test_auth_query_token_ok(client, token):
+    # SSE/preview 경로용 쿼리 토큰
+    r = client.post(f"/api/upload/{'x' * 32}/cancel?token={token}")
+    assert r.status_code == 200
+
+
+def test_auth_wrong_token_401(client):
+    assert client.get("/api/settings", headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+
+def test_auth_query_wrong_token_401(client):
+    # 쿼리 토큰 경로도 잘못된 토큰을 거부해야 함
+    assert client.post(f"/api/upload/{'x' * 32}/cancel?token=wrong").status_code == 401
+
+
+# ── 설정 ─────────────────────────────────────────────────────────────────────
+
+def test_settings_put_ge_constraint(client, auth):
+    assert client.put("/api/settings", headers=auth, json={"retry_count": 0}).status_code == 422
+
+
+def test_settings_put_bad_filer_url(client, auth):
+    assert client.put("/api/settings", headers=auth, json={"filer_url": "ftp://x"}).status_code == 400
+
+
+def test_settings_put_valid_filer_url(client, auth):
+    r = client.put("/api/settings", headers=auth, json={"filer_url": "http://localhost:8888"})
+    assert r.status_code == 200 and r.json()["filer_url"] == "http://localhost:8888"
+
+
+def test_settings_folders(client, auth):
+    assert client.get("/api/settings/folders", headers=auth).json() == ["accept", "non_accept"]
+
+
+@respx.mock
+def test_settings_test_connection(client, auth, configured):
+    respx.get(FILER).mock(return_value=Response(200, text="SeaweedFS Filer 3.60</span>"))
+    r = client.get("/api/settings/test", headers=auth)
+    assert r.status_code == 200 and r.json()["ok"] is True and r.json()["version"] == "3.60"
+
+
+# ── 브라우즈 ─────────────────────────────────────────────────────────────────
+
+@respx.mock
+def test_browse_list(client, auth, configured):
+    respx.get(f"{FILER}/accept/").mock(return_value=_listing(["ABC_1_a.jpg", "ABC_1_b.jpg"]))
+    r = client.get("/api/browse/accept", headers=auth)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 2 and len(body["files"]) == 2
+
+
+@respx.mock
+def test_browse_stats(client, auth, configured):
+    respx.get(f"{FILER}/accept/").mock(return_value=_listing(["ABC_1_a.jpg", "XYZ_2_c.jpg"]))
+    r = client.get("/api/browse/accept/stats", headers=auth)
+    assert r.status_code == 200 and r.json()["total"] == 2
+
+
+def test_browse_bad_folder_400(client, auth):
+    assert client.get("/api/browse/evil", headers=auth).status_code == 400
+
+
+@respx.mock
+def test_browse_list_upstream_error_not_500(client, auth, configured):
+    # filer가 404를 주면 500으로 새지 않고 상류 상태를 반영해야 함
+    respx.get(f"{FILER}/accept/").mock(return_value=Response(404))
+    r = client.get("/api/browse/accept", headers=auth)
+    assert r.status_code == 404
+
+
+@respx.mock
+def test_browse_stats_upstream_error_not_500(client, auth, configured):
+    respx.get(f"{FILER}/accept/").mock(return_value=Response(503))
+    r = client.get("/api/browse/accept/stats", headers=auth)
+    assert r.status_code == 503
+
+
+@respx.mock
+def test_browse_preview_content_type(client, auth, configured):
+    respx.get(f"{FILER}/accept/x.png").mock(
+        return_value=Response(200, content=b"PNG", headers={"Content-Type": "image/png"})
+    )
+    r = client.get("/api/browse/accept/preview/x.png", headers=auth)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+
+
+@respx.mock
+def test_browse_preview_404_propagates(client, auth, configured):
+    respx.get(f"{FILER}/accept/missing.jpg").mock(return_value=Response(404))
+    r = client.get("/api/browse/accept/preview/missing.jpg", headers=auth)
+    assert r.status_code == 404  # 500이 아님
+
+
+# ── 업로드 ───────────────────────────────────────────────────────────────────
+
+def test_upload_bad_folder_400(client, auth, configured):
+    _, base = configured
+    r = client.post("/api/upload/start", headers=auth,
+                    json={"local_dir": base, "remote_dir": "evil", "pattern": "*.jpg"})
+    assert r.status_code == 400
+
+
+def test_upload_path_traversal_400(client, auth, configured):
+    r = client.post("/api/upload/start", headers=auth,
+                    json={"local_dir": "/etc", "remote_dir": "accept", "pattern": "*.jpg"})
+    assert r.status_code == 400
+
+
+def test_upload_start_valid(client, auth, configured):
+    _, base = configured
+    r = client.post("/api/upload/start", headers=auth,
+                    json={"local_dir": base, "remote_dir": "accept", "pattern": "*.jpg"})
+    assert r.status_code == 200 and "task_id" in r.json()
+
+
+def test_upload_cancel(client, auth):
+    assert client.post(f"/api/upload/{'x' * 32}/cancel", headers=auth).json() == {"cancelled": False}
+
+
+# ── 다운로드 ─────────────────────────────────────────────────────────────────
+
+def test_download_path_traversal_400(client, auth, configured):
+    r = client.post("/api/download/start", headers=auth,
+                    json={"remote_dir": "accept", "local_dir": "/etc"})
+    assert r.status_code == 400
+
+
+@respx.mock
+def test_download_start_upstream_error_not_500(client, auth, configured):
+    _, base = configured
+    # 파일 인덱스 조회 중 filer가 오류를 주면 500으로 새지 않아야 함
+    respx.get(f"{FILER}/accept/").mock(return_value=Response(502))
+    r = client.post("/api/download/start", headers=auth,
+                    json={"remote_dir": "accept", "local_dir": base})
+    assert r.status_code == 502
+
+
+@respx.mock
+def test_download_start_with_category(client, auth, configured):
+    _, base = configured
+    respx.get(f"{FILER}/accept/").mock(return_value=_listing(["ABC_1_a.jpg", "ABC_1_b.jpg", "XYZ_2_c.jpg"]))
+    r = client.post("/api/download/start", headers=auth,
+                    json={"remote_dir": "accept", "local_dir": base, "category": "ABC_1"})
+    assert r.status_code == 200 and r.json()["file_count"] == 2

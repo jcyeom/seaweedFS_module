@@ -1,5 +1,7 @@
 """SeaweedFS Filer HTTP 클라이언트."""
 
+import asyncio
+import functools
 import os
 import re
 import time
@@ -10,12 +12,34 @@ import httpx
 
 from ..models import AppConfig, FileEntry, CategoryStat
 
-_CATEGORY_RE = re.compile(r"^([A-Z]+_\d+)")
+
+@functools.lru_cache(maxsize=32)
+def _compile(pattern: str) -> "re.Pattern[str]":
+    return re.compile(pattern)
 
 
-def extract_category(filename: str) -> str:
-    m = _CATEGORY_RE.match(filename)
+def extract_category(filename: str, pattern: str = r"^([A-Z]+_\d+)") -> str:
+    m = _compile(pattern).match(filename)
     return m.group(1) if m else "unknown"
+
+
+# ── 재사용 AsyncClient (main lifespan에서 생성/종료) ────────────────────────────
+
+_async_client: Optional[httpx.AsyncClient] = None
+
+
+def get_async_client() -> httpx.AsyncClient:
+    global _async_client
+    if _async_client is None:
+        _async_client = httpx.AsyncClient()
+    return _async_client
+
+
+async def close_async_client() -> None:
+    global _async_client
+    if _async_client is not None:
+        await _async_client.aclose()
+        _async_client = None
 
 
 # ── 메모리 캐시 ──────────────────────────────────────────────────────────────
@@ -28,6 +52,7 @@ class _FolderCache:
 
 
 _cache: Dict[str, _FolderCache] = {}
+_cache_locks: Dict[str, asyncio.Lock] = {}
 _CACHE_TTL = 60.0
 
 
@@ -38,50 +63,69 @@ def invalidate_cache(folder: Optional[str] = None) -> None:
         _cache.clear()
 
 
+def _folder_lock(folder: str) -> asyncio.Lock:
+    lock = _cache_locks.get(folder)
+    if lock is None:
+        lock = asyncio.Lock()
+        _cache_locks[folder] = lock
+    return lock
+
+
+def _is_fresh(fc: Optional[_FolderCache]) -> bool:
+    return fc is not None and (time.time() - fc.updated_at) < _CACHE_TTL
+
+
 # ── 파일 목록 ────────────────────────────────────────────────────────────────
 
 async def _fetch_all_files(cfg: AppConfig, folder: str) -> List[FileEntry]:
     entries: List[FileEntry] = []
     last = ""
-    async with httpx.AsyncClient(timeout=cfg.timeout) as client:
-        while True:
-            resp = await client.get(
-                f"{cfg.filer_url}/{folder}/",
-                params={"limit": cfg.list_page_size, "lastFileName": last},
-                headers={"Accept": "application/json"},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            for e in data.get("Entries") or []:
-                name = os.path.basename(e["FullPath"])
-                entries.append(FileEntry(
-                    name=name,
-                    size=e.get("FileSize", 0),
-                    category=extract_category(name),
-                ))
-            if not data.get("ShouldDisplayLoadMore"):
-                break
-            last = data.get("LastFileName", "")
-            if not last:
-                break
+    client = get_async_client()
+    while True:
+        resp = await client.get(
+            f"{cfg.filer_url}/{folder}/",
+            params={"limit": cfg.list_page_size, "lastFileName": last},
+            headers={"Accept": "application/json"},
+            timeout=cfg.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        for e in data.get("Entries") or []:
+            name = os.path.basename(e["FullPath"])
+            entries.append(FileEntry(
+                name=name,
+                size=e.get("FileSize", 0),
+                category=extract_category(name, cfg.category_regex),
+            ))
+        if not data.get("ShouldDisplayLoadMore"):
+            break
+        last = data.get("LastFileName", "")
+        if not last:
+            break
     return entries
 
 
 async def get_file_index(cfg: AppConfig, folder: str) -> _FolderCache:
     cached = _cache.get(folder)
-    if cached and (time.time() - cached.updated_at) < _CACHE_TTL:
+    if _is_fresh(cached):
         return cached
 
-    entries = await _fetch_all_files(cfg, folder)
-    fc = _FolderCache()
-    fc.entries = entries
-    by_cat: Dict[str, List[int]] = defaultdict(list)
-    for i, e in enumerate(entries):
-        by_cat[e.category].append(i)
-    fc.by_category = dict(by_cat)
-    fc.updated_at = time.time()
-    _cache[folder] = fc
-    return fc
+    # 폴더별 락: 캐시 미스 시 동시 재조회(썬더링 herd) 방지
+    async with _folder_lock(folder):
+        cached = _cache.get(folder)
+        if _is_fresh(cached):
+            return cached
+
+        entries = await _fetch_all_files(cfg, folder)
+        fc = _FolderCache()
+        fc.entries = entries
+        by_cat: Dict[str, List[int]] = defaultdict(list)
+        for i, e in enumerate(entries):
+            by_cat[e.category].append(i)
+        fc.by_category = dict(by_cat)
+        fc.updated_at = time.time()
+        _cache[folder] = fc
+        return fc
 
 
 async def list_files(
@@ -110,6 +154,17 @@ async def list_files(
     return filtered[start:end], total
 
 
+async def filenames_for_category(
+    cfg: AppConfig, folder: str, category: Optional[str]
+) -> List[str]:
+    """카테고리 필터를 적용한 파일명 목록. (다운로드 시작 시 사용)"""
+    idx = await get_file_index(cfg, folder)
+    if category:
+        indices = idx.by_category.get(category, [])
+        return [idx.entries[i].name for i in indices]
+    return [e.name for e in idx.entries]
+
+
 async def get_stats(cfg: AppConfig, folder: str) -> Tuple[int, List[CategoryStat]]:
     idx = await get_file_index(cfg, folder)
     stats = [
@@ -121,21 +176,25 @@ async def get_stats(cfg: AppConfig, folder: str) -> Tuple[int, List[CategoryStat
 
 # ── 단일 파일 작업 ───────────────────────────────────────────────────────────
 
-async def proxy_image(cfg: AppConfig, folder: str, filename: str) -> bytes:
-    async with httpx.AsyncClient(timeout=cfg.timeout) as client:
-        resp = await client.get(f"{cfg.filer_url}/{folder}/{filename}")
-        resp.raise_for_status()
-        return resp.content
+async def proxy_image(cfg: AppConfig, folder: str, filename: str) -> Tuple[bytes, str]:
+    """이미지 바이트와 Content-Type을 반환. 상류 오류는 httpx.HTTPStatusError로 전파."""
+    client = get_async_client()
+    resp = await client.get(f"{cfg.filer_url}/{folder}/{filename}", timeout=cfg.timeout)
+    resp.raise_for_status()
+    content_type = resp.headers.get("Content-Type") or "application/octet-stream"
+    return resp.content, content_type
 
 
 async def test_connection(cfg: AppConfig) -> Tuple[bool, str]:
+    if not cfg.filer_url:
+        return False, "filer_url이 설정되지 않았습니다."
     try:
-        async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.get(cfg.filer_url)
-            text = resp.text
-            m = re.search(r"SeaweedFS Filer ([^<]+)", text)
-            version = m.group(1).strip() if m else "unknown"
-            return True, version
+        client = get_async_client()
+        resp = await client.get(cfg.filer_url, timeout=5)
+        text = resp.text
+        m = re.search(r"SeaweedFS Filer ([^<]+)", text)
+        version = m.group(1).strip() if m else "unknown"
+        return True, version
     except Exception as e:
         return False, str(e)
 
@@ -144,13 +203,14 @@ def upload_single_file(cfg: AppConfig, local_path: str, remote_dir: str) -> Tupl
     """동기 업로드 (ThreadPoolExecutor용)."""
     filename = os.path.basename(local_path)
     url = f"{cfg.filer_url}/{remote_dir}/{filename}"
+    err = "no attempts (retry_count=0)"
     for attempt in range(cfg.retry_count):
         try:
             with open(local_path, "rb") as f:
                 resp = httpx.post(url, files={"file": (filename, f)}, timeout=cfg.timeout)
             if resp.status_code in (200, 201):
                 return True, ""
-            err = f"HTTP {resp.status_code}"
+            err = f"HTTP {resp.status_code}: {resp.text[:100]}"
         except Exception as e:
             err = str(e)
         if attempt < cfg.retry_count - 1:
@@ -167,6 +227,7 @@ def download_single_file(
         return True, "", True
 
     url = f"{cfg.filer_url}/{remote_dir}/{filename}"
+    err = "no attempts (retry_count=0)"
     for attempt in range(cfg.retry_count):
         try:
             resp = httpx.get(url, timeout=cfg.timeout)

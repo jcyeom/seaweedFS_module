@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
-  Box, Button, TextField, Typography, Paper, Stack, Checkbox,
+  Box, Button, TextField, Typography, Paper, Stack, Checkbox, Alert,
   FormControl, InputLabel, Select, MenuItem, FormControlLabel,
 } from '@mui/material';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
 import ProgressPanel from '../components/ProgressPanel';
-import { startDownload, getStats } from '../api/client';
+import { startDownload, getStats, getFolders } from '../api/client';
 import type { CategoryStat } from '../types';
 
 export default function DownloadPage() {
@@ -16,6 +16,12 @@ export default function DownloadPage() {
   const [taskId, setTaskId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [categories, setCategories] = useState<CategoryStat[]>([]);
+  const [folders, setFolders] = useState<string[]>(['accept', 'non_accept']);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getFolders().then((f) => { if (f.length) setFolders(f); }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     getStats(remoteDir).then((d) => setCategories(d.categories)).catch(() => {});
@@ -24,10 +30,14 @@ export default function DownloadPage() {
   const handleStart = async () => {
     if (!localDir.trim()) return;
     setStarting(true);
+    setError(null);
     try {
       const { task_id } = await startDownload(remoteDir, localDir, category || undefined, skipExisting);
       setTaskId(task_id);
-    } catch { /* ignore */ }
+    } catch (e: unknown) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setError(detail || '다운로드를 시작하지 못했습니다.');
+    }
     setStarting(false);
   };
 
@@ -39,8 +49,9 @@ export default function DownloadPage() {
           <FormControl fullWidth>
             <InputLabel>Remote Directory</InputLabel>
             <Select value={remoteDir} label="Remote Directory" onChange={(e) => { setRemoteDir(e.target.value); setCategory(''); }}>
-              <MenuItem value="accept">accept</MenuItem>
-              <MenuItem value="non_accept">non_accept</MenuItem>
+              {folders.map((f) => (
+                <MenuItem key={f} value={f}>{f}</MenuItem>
+              ))}
             </Select>
           </FormControl>
           <FormControl fullWidth>
@@ -76,6 +87,8 @@ export default function DownloadPage() {
           </Button>
         </Stack>
       </Paper>
+
+      {error && <Alert severity="error" sx={{ mt: 2, maxWidth: 600 }}>{error}</Alert>}
 
       <ProgressPanel taskType="download" taskId={taskId} />
     </Box>

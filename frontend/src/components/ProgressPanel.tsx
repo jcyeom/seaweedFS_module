@@ -1,26 +1,35 @@
 import { useEffect, useRef, useState } from 'react';
 import { LinearProgress, Typography, Paper, Alert, Button, Chip, Stack } from '@mui/material';
 import type { TaskState } from '../types';
-import { cancelTask } from '../api/client';
+import { cancelTask, sseUrl } from '../api/client';
 
 interface Props {
   taskType: 'upload' | 'download';
   taskId: string | null;
 }
 
+const TERMINAL = ['completed', 'cancelled', 'failed'];
+
 export default function ProgressPanel({ taskType, taskId }: Props) {
   const [state, setState] = useState<TaskState | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const esRef = useRef<EventSource | null>(null);
 
   useEffect(() => {
     if (!taskId) return;
     setState(null);
-    const es = new EventSource(`/api/${taskType}/${taskId}/progress`);
+    setError(null);
+    const es = new EventSource(sseUrl(taskType, taskId));
     esRef.current = es;
     es.onmessage = (e) => {
-      const data: TaskState = JSON.parse(e.data);
-      setState(data);
-      if (['completed', 'cancelled', 'failed'].includes(data.status)) {
+      const data = JSON.parse(e.data);
+      if (data && data.error) {
+        setError(String(data.error));
+        es.close();
+        return;
+      }
+      setState(data as TaskState);
+      if (TERMINAL.includes(data.status)) {
         es.close();
       }
     };
@@ -28,10 +37,25 @@ export default function ProgressPanel({ taskType, taskId }: Props) {
     return () => es.close();
   }, [taskId, taskType]);
 
-  if (!taskId || !state) return null;
+  if (!taskId) return null;
 
-  const pct = state.total > 0 ? ((state.completed + state.failed + state.skipped) / state.total) * 100 : 0;
-  const done = ['completed', 'cancelled', 'failed'].includes(state.status);
+  if (error) {
+    return (
+      <Paper sx={{ p: 2, mt: 2 }}>
+        <Alert severity="warning">진행 상황을 불러올 수 없습니다: {error}</Alert>
+      </Paper>
+    );
+  }
+
+  if (!state) return null;
+
+  const total = state.total ?? 0;
+  const completed = state.completed ?? 0;
+  const failed = state.failed ?? 0;
+  const skipped = state.skipped ?? 0;
+  const errors = state.errors ?? [];
+  const pct = total > 0 ? ((completed + failed + skipped) / total) * 100 : 0;
+  const done = TERMINAL.includes(state.status);
 
   const handleCancel = () => {
     cancelTask(taskType, taskId);
@@ -58,12 +82,12 @@ export default function ProgressPanel({ taskType, taskId }: Props) {
       <LinearProgress variant="determinate" value={Math.min(pct, 100)} sx={{ height: 10, borderRadius: 1, mb: 1 }} />
 
       <Stack direction="row" spacing={3} sx={{ flexWrap: 'wrap', gap: 1 }}>
-        <Typography variant="body2">Total: {state.total.toLocaleString()}</Typography>
-        <Typography variant="body2" color="success.main">OK: {state.completed.toLocaleString()}</Typography>
-        {state.skipped > 0 && <Typography variant="body2" color="text.secondary">Skip: {state.skipped.toLocaleString()}</Typography>}
-        {state.failed > 0 && <Typography variant="body2" color="error">Fail: {state.failed.toLocaleString()}</Typography>}
-        <Typography variant="body2">{state.rate} files/s</Typography>
-        <Typography variant="body2">{state.elapsed.toFixed(1)}s</Typography>
+        <Typography variant="body2">Total: {total.toLocaleString()}</Typography>
+        <Typography variant="body2" color="success.main">OK: {completed.toLocaleString()}</Typography>
+        {skipped > 0 && <Typography variant="body2" color="text.secondary">Skip: {skipped.toLocaleString()}</Typography>}
+        {failed > 0 && <Typography variant="body2" color="error">Fail: {failed.toLocaleString()}</Typography>}
+        <Typography variant="body2">{state.rate ?? 0} files/s</Typography>
+        <Typography variant="body2">{(state.elapsed ?? 0).toFixed(1)}s</Typography>
       </Stack>
 
       {!done && (
@@ -72,9 +96,9 @@ export default function ProgressPanel({ taskType, taskId }: Props) {
         </Button>
       )}
 
-      {state.errors.length > 0 && (
+      {errors.length > 0 && (
         <Alert severity="error" sx={{ mt: 1, maxHeight: 150, overflow: 'auto' }}>
-          {state.errors.map((e, i) => <div key={i}>{e}</div>)}
+          {errors.map((e, i) => <div key={i}>{e}</div>)}
         </Alert>
       )}
     </Paper>

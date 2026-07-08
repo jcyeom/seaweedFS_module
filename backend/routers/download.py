@@ -1,36 +1,36 @@
 """다운로드 라우터."""
 
-import io
-import zipfile
-from typing import List
-
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
 
+from ..auth import require_token
 from ..config import load_config
 from ..models import DownloadRequest
+from ..security import ValidationError, validate_download_dir, validate_folder
 from ..services import seaweed_client
 from ..services.task_manager import task_manager
+from ._common import to_http_error
 
-router = APIRouter(prefix="/api/download", tags=["download"])
+router = APIRouter(prefix="/api/download", tags=["download"], dependencies=[Depends(require_token)])
 
 
 @router.post("/start")
 async def start_download(body: DownloadRequest):
     cfg = load_config()
+    try:
+        validate_folder(cfg, body.remote_dir)
+        local_dir = validate_download_dir(cfg, body.local_dir)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
-    # 파일 목록 가져오기 (카테고리 필터 적용)
-    idx = await seaweed_client.get_file_index(cfg, body.remote_dir)
-    if body.category:
-        indices = idx.by_category.get(body.category, [])
-        filenames = [idx.entries[i].name for i in indices]
-    else:
-        filenames = [e.name for e in idx.entries]
+    try:
+        filenames = await seaweed_client.filenames_for_category(cfg, body.remote_dir, body.category)
+    except httpx.HTTPError as e:
+        raise to_http_error(e)
 
     task_id = task_manager.start_download(
-        cfg, body.remote_dir, body.local_dir,
+        cfg, body.remote_dir, local_dir,
         body.category, body.skip_existing, filenames,
     )
     return {"task_id": task_id, "file_count": len(filenames)}

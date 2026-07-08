@@ -1,19 +1,26 @@
 """업로드 라우터."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
+from ..auth import require_token
 from ..config import load_config
 from ..models import UploadRequest
+from ..security import ValidationError, validate_folder, validate_upload_dir
 from ..services.task_manager import task_manager
 
-router = APIRouter(prefix="/api/upload", tags=["upload"])
+router = APIRouter(prefix="/api/upload", tags=["upload"], dependencies=[Depends(require_token)])
 
 
 @router.post("/start")
 async def start_upload(body: UploadRequest):
     cfg = load_config()
-    task_id = task_manager.start_upload(cfg, body.local_dir, body.remote_dir, body.pattern)
+    try:
+        validate_folder(cfg, body.remote_dir)
+        local_dir = validate_upload_dir(cfg, body.local_dir)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    task_id = task_manager.start_upload(cfg, local_dir, body.remote_dir, body.pattern)
     return {"task_id": task_id}
 
 

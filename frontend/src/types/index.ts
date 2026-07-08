@@ -5,6 +5,12 @@ export interface AppConfig {
   page_size: number;
   list_page_size: number;
   timeout: number;
+  download_base_dir?: string;
+  upload_base_dir?: string;
+  folders?: string[];
+  cors_origins?: string[];
+  allowed_filer_hosts?: string[];
+  category_regex?: string;
 }
 
 export interface FileEntry {
