@@ -1,7 +1,16 @@
 """라우터 공용 헬퍼."""
 
+from urllib.parse import quote
+
 import httpx
 from fastapi import HTTPException
+
+from ..models import AppConfig
+from ..security import (
+    ValidationError,
+    validate_filename,
+    validate_folder,
+)
 
 
 def to_http_error(e: httpx.HTTPError) -> HTTPException:
@@ -9,3 +18,30 @@ def to_http_error(e: httpx.HTTPError) -> HTTPException:
     if isinstance(e, httpx.HTTPStatusError):
         return HTTPException(status_code=e.response.status_code, detail="Filer 요청 실패")
     return HTTPException(status_code=502, detail=str(e))
+
+
+def checked_folder(cfg: AppConfig, folder: str) -> str:
+    """폴더 허용목록 검증 후 폴더명 반환. 실패 시 400."""
+    try:
+        return validate_folder(cfg, folder)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def checked_filename(filename: str) -> str:
+    """파일명(경로 구분자/상위 참조 금지) 검증 후 반환. 실패 시 400."""
+    try:
+        return validate_filename(filename)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def content_disposition(filename: str) -> str:
+    """RFC 5987/6266 안전한 attachment Content-Disposition 헤더 값.
+
+    비-ASCII(예: 한글) 파일명이 latin-1 헤더 인코딩에서 500을 일으키는 문제와,
+    따옴표가 포함된 파일명이 헤더를 깨뜨리는 문제를 함께 방지한다.
+    """
+    ascii_fallback = filename.encode("ascii", "replace").decode("ascii").replace('"', "_")
+    quoted = quote(filename, safe="")
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quoted}"

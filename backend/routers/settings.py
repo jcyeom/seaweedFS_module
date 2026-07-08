@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from ..auth import require_token
 from ..config import load_config, update_config
 from ..models import AppConfig, AppConfigUpdate, ConnectionTestResult
-from ..security import ValidationError, validate_filer_url
+from ..security import ValidationError, validate_category_regex, validate_filer_url
 from ..services import seaweed_client
 
 router = APIRouter(prefix="/api/settings", tags=["settings"], dependencies=[Depends(require_token)])
@@ -23,11 +23,13 @@ async def get_settings():
 
 @router.put("", response_model=AppConfig, response_model_exclude=_HIDDEN)
 async def put_settings(body: AppConfigUpdate):
-    if body.filer_url is not None:
-        try:
+    try:
+        if body.filer_url is not None:
             validate_filer_url(load_config(), body.filer_url)
-        except ValidationError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+        if body.category_regex is not None:
+            validate_category_regex(body.category_regex)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return update_config(body)
 
 

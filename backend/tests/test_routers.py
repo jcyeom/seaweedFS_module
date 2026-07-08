@@ -62,6 +62,15 @@ def test_settings_folders(client, auth):
     assert client.get("/api/settings/folders", headers=auth).json() == ["accept", "non_accept"]
 
 
+def test_settings_put_bad_category_regex(client, auth):
+    assert client.put("/api/settings", headers=auth, json={"category_regex": "["}).status_code == 400
+
+
+def test_settings_put_valid_category_regex(client, auth):
+    r = client.put("/api/settings", headers=auth, json={"category_regex": r"^(\w+)"})
+    assert r.status_code == 200 and r.json()["category_regex"] == r"^(\w+)"
+
+
 @respx.mock
 def test_settings_test_connection(client, auth, configured):
     respx.get(FILER).mock(return_value=Response(200, text="SeaweedFS Filer 3.60</span>"))
@@ -169,6 +178,26 @@ def test_download_file_to_browser(client, auth, configured):
 
 def test_download_file_bad_folder_400(client, auth, configured):
     assert client.get("/api/download/file/evil/x.png", headers=auth).status_code == 400
+
+
+def test_download_file_traversal_filename_400(client, auth, configured):
+    # '..'(인코딩)은 filer 상위 네임스페이스 접근 시도이므로 400.
+    # 원시 '..'는 클라이언트가 정규화하므로 %2e%2e로 핸들러까지 전달한다.
+    assert client.get("/api/download/file/accept/%2e%2e", headers=auth).status_code == 400
+
+
+@respx.mock
+def test_download_file_non_ascii_filename(client, auth, configured):
+    # 한글 파일명이 latin-1 헤더 인코딩에서 500나지 않고 RFC 5987로 인코딩돼야 함
+    respx.get(f"{FILER}/accept/한글.png").mock(
+        return_value=Response(200, content=b"PNG", headers={"Content-Type": "image/png"})
+    )
+    r = client.get("/api/download/file/accept/한글.png", headers=auth)
+    assert r.status_code == 200
+    assert r.content == b"PNG"
+    cd = r.headers["content-disposition"]
+    assert "filename*=UTF-8''" in cd
+    assert "%ED%95%9C%EA%B8%80" in cd  # '한글' UTF-8 percent-encoding
 
 
 @respx.mock

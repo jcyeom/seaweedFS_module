@@ -12,16 +12,9 @@ from ..models import DownloadRequest
 from ..security import ValidationError, validate_download_dir, validate_folder
 from ..services import seaweed_client
 from ..services.task_manager import task_manager
-from ._common import to_http_error
+from ._common import checked_filename, checked_folder, content_disposition, to_http_error
 
 router = APIRouter(prefix="/api/download", tags=["download"], dependencies=[Depends(require_token)])
-
-
-def _checked_folder(cfg, folder: str) -> None:
-    try:
-        validate_folder(cfg, folder)
-    except ValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/start")
@@ -54,19 +47,27 @@ async def download_zip(
 ):
     """카테고리(또는 전체) 파일을 ZIP으로 묶어 브라우저로 스트리밍."""
     cfg = load_config()
-    _checked_folder(cfg, remote_dir)
+    checked_folder(cfg, remote_dir)
     try:
         filenames = await seaweed_client.filenames_for_category(cfg, remote_dir, category)
     except httpx.HTTPError as e:
         raise to_http_error(e)
     if not filenames:
         raise HTTPException(status_code=404, detail="다운로드할 파일이 없습니다.")
+    if len(filenames) > seaweed_client.MAX_ZIP_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"ZIP 다운로드 파일 수({len(filenames)})가 한도"
+                f"({seaweed_client.MAX_ZIP_FILES})를 초과합니다. 카테고리로 좁혀 주세요."
+            ),
+        )
 
     zip_name = f"{remote_dir}_{category or 'all'}.zip"
     return StreamingResponse(
         seaweed_client.stream_zip(cfg, remote_dir, filenames),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+        headers={"Content-Disposition": content_disposition(zip_name)},
     )
 
 
@@ -74,7 +75,8 @@ async def download_zip(
 async def download_file(folder: str, filename: str):
     """단일 파일을 브라우저로 다운로드(attachment)."""
     cfg = load_config()
-    _checked_folder(cfg, folder)
+    checked_folder(cfg, folder)
+    checked_filename(filename)
     try:
         content, content_type = await seaweed_client.proxy_image(cfg, folder, filename)
     except httpx.HTTPError as e:
@@ -82,7 +84,7 @@ async def download_file(folder: str, filename: str):
     return Response(
         content=content,
         media_type=content_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(filename)},
     )
 
 

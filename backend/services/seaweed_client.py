@@ -188,6 +188,10 @@ async def proxy_image(cfg: AppConfig, folder: str, filename: str) -> Tuple[bytes
 
 # ── 브라우저 직접 다운로드 (스트리밍 ZIP) ────────────────────────────────────
 
+# ZIP 한 번에 담을 수 있는 최대 파일 수(리소스 고갈 방지). 초과 시 라우터가 400.
+MAX_ZIP_FILES = 5000
+
+
 class _ZipBuffer:
     """비-seekable 파일류 객체. zipfile이 데이터 디스크립터 모드로 동작해
     전체 zip을 메모리에 담지 않고 청크 단위로 흘려보낼 수 있게 한다."""
@@ -212,24 +216,35 @@ async def stream_zip(
     cfg: AppConfig, remote_dir: str, filenames: List[str]
 ) -> AsyncIterator[bytes]:
     """filenames를 filer에서 받아 ZIP으로 묶어 청크 단위로 스트리밍한다.
-    이미지(이미 압축)라 ZIP_STORED로 무압축 저장. 실패한 파일은 건너뛴다."""
+    이미지(이미 압축)라 ZIP_STORED로 무압축 저장. 실패한 파일은 건너뛴다.
+
+    각 파일은 스트리밍(aiter_bytes)으로 zip 엔트리에 흘려보내 전체를 메모리에
+    올리지 않는다. 엔트리 이름은 basename으로 강제해 zip-slip을 방지한다."""
     client = get_async_client()
     buf = _ZipBuffer()
     zf = zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED)
     try:
         for fn in filenames:
+            arcname = os.path.basename(fn)
+            if not arcname:
+                continue
             try:
-                resp = await client.get(
-                    f"{cfg.filer_url}/{remote_dir}/{fn}", timeout=cfg.timeout
-                )
+                async with client.stream(
+                    "GET", f"{cfg.filer_url}/{remote_dir}/{fn}", timeout=cfg.timeout
+                ) as resp:
+                    if resp.status_code != 200:
+                        continue
+                    with zf.open(arcname, "w") as entry:
+                        async for chunk in resp.aiter_bytes():
+                            entry.write(chunk)
+                            piece = buf.take()
+                            if piece:
+                                yield piece
             except httpx.HTTPError:
                 continue
-            if resp.status_code != 200:
-                continue
-            zf.writestr(fn, resp.content)
-            chunk = buf.take()
-            if chunk:
-                yield chunk
+            piece = buf.take()
+            if piece:
+                yield piece
     finally:
         zf.close()  # 중앙 디렉터리를 buf에 기록
     tail = buf.take()

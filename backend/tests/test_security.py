@@ -6,6 +6,8 @@ from backend.models import AppConfig
 from backend.security import (
     ValidationError,
     resolve_within,
+    validate_category_regex,
+    validate_filename,
     validate_filer_url,
     validate_folder,
 )
@@ -52,3 +54,25 @@ def test_validate_filer_url_host_allowlist():
     assert validate_filer_url(cfg, "http://good.host:8888")
     with pytest.raises(ValidationError):
         validate_filer_url(cfg, "http://evil.host:8888")
+
+
+def test_validate_filename_ok():
+    assert validate_filename("ABC_1_a.jpg") == "ABC_1_a.jpg"
+    assert validate_filename("한글.jpg") == "한글.jpg"
+    assert validate_filename("..dotfile.jpg") == "..dotfile.jpg"  # 정확히 '..'만 거부
+
+
+@pytest.mark.parametrize("bad", ["", ".", "..", "../x", "a/b", "a\\b", "x\x00y"])
+def test_validate_filename_rejects_traversal(bad):
+    with pytest.raises(ValidationError):
+        validate_filename(bad)
+
+
+def test_validate_category_regex_ok():
+    assert validate_category_regex(r"^([A-Z]+_\d+)") == r"^([A-Z]+_\d+)"
+
+
+@pytest.mark.parametrize("bad", ["[", "(", "*abc", "(?P<x>"])
+def test_validate_category_regex_rejects_invalid(bad):
+    with pytest.raises(ValidationError):
+        validate_category_regex(bad)
